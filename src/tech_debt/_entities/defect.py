@@ -143,7 +143,7 @@ class _Risk(BaseModel):
     likelihood: Literal["High", "Medium", "Low", "Not applicable"] = Field(
         description=(
             "Use 'Not applicable' if the event is unrealistic or "
-            "already caught by existing tests, checks, CI, or monitoring. "
+            "already caught by existing tests, checks or CI. "
             "Otherwise, rate its likelihood as High, Medium, or Low."
         ),
     )

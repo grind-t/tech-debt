@@ -8,12 +8,10 @@ authors = [
 ]
 requires-python = ">=3.14"
 dependencies = [
+    "grind-t-toolkit>=0.2.0",
+    "openai-codex>=0.173.0",
     "pydantic>=2.14.4",
 ]
-
-[project.scripts]
-grind-t-tech-debt = "tech_debt:main"
-tech-debt = "tech_debt:main"
 
 [project.urls]
 Homepage = "https://github.com/grind-t/tech-debt"
