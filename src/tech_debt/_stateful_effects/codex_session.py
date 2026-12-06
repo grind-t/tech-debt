@@ -16,6 +16,7 @@ class CodexSession(AgentSession):
     async def create(cls, codex: AsyncCodex, config: AgentConfig) -> Self:
         thread = await codex.thread_start(
             sandbox=Sandbox.read_only,
+            ephemeral=True,
             model=config.model,
             config=(
                 {"model_reasoning_effort": config.reasoning_effort}
