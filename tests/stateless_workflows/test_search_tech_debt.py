@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import pytest
 from pydantic import TypeAdapter
 
+import tech_debt
 from tech_debt._entities.defect import Defect
 from tech_debt._entities.formatted_findings import FormattedFindings
 from tech_debt._entities.language import DEFAULT_LANGUAGE
@@ -31,11 +32,37 @@ async def _run_search(create_session, files, *, language=DEFAULT_LANGUAGE, logge
     return await search_tech_debt(
         create_session,
         files,
+        max_agents=10,
         ctx=SimpleNamespace(
             language=language,
             logger=Mock(spec_set=Logger) if logger is None else logger,
         ),
     )
+
+
+def test_public_search_respects_default_and_custom_max_agents(tmp_path, subtests):
+    for index in range(12):
+        (tmp_path / f"part_{index}.py").write_bytes(b"x\n" * 2_000)
+
+    for max_agents, agent_count in [(None, 10), (2, 2), (12, 12)]:
+        with subtests.test(max_agents=max_agents):
+            client = Mock(close=AsyncMock())
+            create_session = AsyncMock(
+                side_effect=[_session([]) for _ in range(agent_count)]
+            )
+            with (
+                patch("tech_debt.AsyncCodex", return_value=client),
+                patch("tech_debt.CodexSession.create", create_session),
+            ):
+                search = (
+                    tech_debt.search_tech_debt([tmp_path])
+                    if max_agents is None
+                    else tech_debt.search_tech_debt([tmp_path], max_agents=max_agents)
+                )
+                assert asyncio.run(search) == []
+
+            assert create_session.await_count == agent_count
+            client.close.assert_awaited_once_with()
 
 
 def test_search_tech_debt_selects_and_logs_agent_count(subtests):

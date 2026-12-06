@@ -22,8 +22,10 @@ async def search_tech_debt(
     paths: Sequence[PurePath],
     *,
     config: AgentConfig = DEFAULT_CONFIG,
+    max_agents: int = 10,
 ) -> list[Defect]:
     ensure(paths, "Search paths must not be empty")
+    ensure(max_agents >= 1, "max_agents must be greater than zero")
     files = await asyncio.to_thread(list_search_files, paths)
     ctx = create_app_context()
 
@@ -32,6 +34,7 @@ async def search_tech_debt(
         return await _search_tech_debt(
             partial(CodexSession.create, codex, config),
             files,
+            max_agents=max_agents,
             ctx=ctx,
         )
     finally:

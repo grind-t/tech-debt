@@ -19,7 +19,6 @@ from tech_debt._stateless_computations.get_search_step_prompt import (
 )
 
 _LINES_PER_AGENT: Final = 2_000
-_MAX_AGENTS: Final = 10
 
 
 class AgentSession(Protocol):
@@ -36,11 +35,12 @@ async def search_tech_debt(
     create_session: Callable[[], Awaitable[AgentSession]],
     files: Mapping[PurePath, int],
     *,
+    max_agents: int,
     ctx: AppContext,
 ) -> list[Defect]:
     total_lines = sum(files.values())
     target_agents = (total_lines + _LINES_PER_AGENT - 1) // _LINES_PER_AGENT
-    agent_count = min(len(files), _MAX_AGENTS, max(1, target_agents))
+    agent_count = min(len(files), max_agents, max(1, target_agents))
     distribution = distribute_files(files, agent_count) if agent_count else []
     ctx.logger.log_info(
         f"Selected {agent_count} search agent(s) for {len(files)} file(s) "
