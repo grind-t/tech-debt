@@ -5,14 +5,18 @@ from typing import Protocol, overload
 
 from pydantic import TypeAdapter
 
+from tech_debt._entities.app_context import AppContext
 from tech_debt._entities.defect import Defect
 from tech_debt._entities.formatted_findings import FormattedFindings
+from tech_debt._entities.language import Language
 from tech_debt._entities.minimal_findings import MinimalFindings
-from tech_debt._entities.search_tech_debt_prompt import (
-    FORMAT_FINDINGS_PROMPT,
-    SEARCH_TECH_DEBT_PROMPT,
-)
 from tech_debt._stateless_computations.distribute_files import distribute_files
+from tech_debt._stateless_computations.get_format_step_prompt import (
+    get_format_step_prompt,
+)
+from tech_debt._stateless_computations.get_search_step_prompt import (
+    get_search_step_prompt,
+)
 
 
 class AgentSession(Protocol):
@@ -30,29 +34,34 @@ async def search_tech_debt(
     files: Mapping[PurePath, int],
     parallelism: int,
     *,
-    log_info: Callable[[str], None],
+    ctx: AppContext,
 ) -> list[Defect]:
     distribution = distribute_files(files, parallelism)
     if len(distribution) < parallelism:
-        log_info(f"Reduced parallelism from {parallelism} to {len(distribution)}.")
+        ctx.logger.log_info(
+            f"Reduced parallelism from {parallelism} to {len(distribution)}."
+        )
 
     async with asyncio.TaskGroup() as group:
         searches = [
-            group.create_task(_search_tech_debt_session(create_session, scope))
+            group.create_task(
+                _search_tech_debt_session(create_session, scope, ctx.language)
+            )
             for scope in distribution
         ]
     return [defect for search in searches for defect in search.result()]
 
 
 async def _search_tech_debt_session(
-    create_session: Callable[[], Awaitable[AgentSession]], paths: Sequence[PurePath]
+    create_session: Callable[[], Awaitable[AgentSession]],
+    paths: Sequence[PurePath],
+    language: Language,
 ) -> list[Defect]:
     session = await create_session()
     await session.next_turn(
-        SEARCH_TECH_DEBT_PROMPT.format(paths=", ".join(map(str, paths))),
-        TypeAdapter(MinimalFindings),
+        get_search_step_prompt(paths, language), TypeAdapter(MinimalFindings)
     )
     findings = await session.next_turn(
-        FORMAT_FINDINGS_PROMPT, TypeAdapter(FormattedFindings)
+        get_format_step_prompt(language), TypeAdapter(FormattedFindings)
     )
     return findings.result

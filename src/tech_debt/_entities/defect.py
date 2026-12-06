@@ -140,9 +140,9 @@ class _Risk(BaseModel):
             "of agents and people working with the system."
         ),
     )
-    likelihood: Literal["High", "Medium", "Low", "Not applicable"] = Field(
+    likelihood: Literal["High", "Medium", "Low", "Very low"] = Field(
         description=(
-            "Use 'Not applicable' if the event is unrealistic or "
+            "Use 'Very low' if the event is unrealistic or "
             "already caught by existing tests, checks or CI. "
             "Otherwise, rate its likelihood as High, Medium, or Low."
         ),

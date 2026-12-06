@@ -1,5 +1,6 @@
 import asyncio
 from pathlib import PurePosixPath
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
@@ -7,31 +8,36 @@ from pydantic import TypeAdapter
 
 from tech_debt._entities.defect import Defect
 from tech_debt._entities.formatted_findings import FormattedFindings
+from tech_debt._entities.language import DEFAULT_LANGUAGE
+from tech_debt._entities.logger import Logger
 from tech_debt._entities.minimal_findings import MinimalFindings
-from tech_debt._entities.search_tech_debt_prompt import (
-    FORMAT_FINDINGS_PROMPT,
-    SEARCH_TECH_DEBT_PROMPT,
-)
 from tech_debt._stateless_computations.distribute_files import distribute_files
+from tech_debt._stateless_computations.get_format_step_prompt import (
+    get_format_step_prompt,
+)
+from tech_debt._stateless_computations.get_search_step_prompt import (
+    get_search_step_prompt,
+)
 from tech_debt._stateless_workflows.search_tech_debt import (
     AgentSession,
     search_tech_debt,
 )
 
-_SEARCH_PROMPTS = (
-    SEARCH_TECH_DEBT_PROMPT,
-    FORMAT_FINDINGS_PROMPT,
-)
 _PROJECT = PurePosixPath("/project")
 _DISTRIBUTE_FILES = "tech_debt._stateless_workflows.search_tech_debt.distribute_files"
 
 
-async def _run_search(create_session, files, parallelism, *, log_info=None):
+async def _run_search(
+    create_session, files, parallelism, *, language=DEFAULT_LANGUAGE, logger=None
+):
     return await search_tech_debt(
         create_session,
         files,
         parallelism,
-        log_info=Mock() if log_info is None else log_info,
+        ctx=SimpleNamespace(
+            language=language,
+            logger=Mock(spec_set=Logger) if logger is None else logger,
+        ),
     )
 
 
@@ -64,11 +70,11 @@ def test_search_tech_debt_uses_distribution_for_single_search_session():
 
     distribute.assert_called_once_with(files, 1)
     create_session.assert_awaited_once_with()
-    assert session.next_turn.await_count == len(_SEARCH_PROMPTS)
     actual_prompts = [call.args[0] for call in session.next_turn.await_args_list]
-    paths = ", ".join(map(str, files))
-    expected_prompts = [prompt.format(paths=paths) for prompt in _SEARCH_PROMPTS]
-    assert actual_prompts == expected_prompts
+    assert actual_prompts == [
+        "Search for technical debt in /project/src/main.py, /project/src/service.py",
+        "Format all findings according to the provided schema.",
+    ]
 
 
 def test_search_tech_debt_awaits_all_prompts_in_order_for_each_search_scope(subtests):
@@ -85,19 +91,19 @@ def test_search_tech_debt_awaits_all_prompts_in_order_for_each_search_scope(subt
             create_session,
             files,
             len(search_sessions),
+            language="ru",
         )
     )
 
     for index, (session, file) in enumerate(zip(search_sessions, files, strict=True)):
         with subtests.test(session=index):
-            assert session.next_turn.await_count == len(_SEARCH_PROMPTS)
-            expected_prompts = [
-                prompt.format(paths=str(file)) for prompt in _SEARCH_PROMPTS
-            ]
             actual_prompts = [
                 call.args[0] for call in session.next_turn.await_args_list
             ]
-            assert actual_prompts == expected_prompts
+            assert actual_prompts == [
+                get_search_step_prompt([file], "ru"),
+                get_format_step_prompt("ru"),
+            ]
             schemas = [
                 call.args[1].json_schema() for call in session.next_turn.await_args_list
             ]
@@ -140,30 +146,30 @@ def test_search_tech_debt_logs_and_uses_reduced_parallelism(subtests):
             selected = dict(list(files.items())[:scope_count])
             sessions = [_session([]) for _ in selected]
             create_session = AsyncMock(side_effect=sessions)
-            log_info = Mock()
+            logger = Mock(spec_set=Logger)
 
             result = asyncio.run(
-                _run_search(create_session, selected, parallelism=3, log_info=log_info)
+                _run_search(create_session, selected, parallelism=3, logger=logger)
             )
 
             assert result == []
-            log_info.assert_called_once_with(
+            logger.log_info.assert_called_once_with(
                 f"Reduced parallelism from 3 to {scope_count}."
             )
             assert create_session.await_count == scope_count
             for session, file in zip(sessions, selected, strict=True):
                 assert session.next_turn.await_args_list[0].args[0] == (
-                    SEARCH_TECH_DEBT_PROMPT.format(paths=str(file))
+                    f"Search for technical debt in {file}"
                 )
 
 
 def test_search_tech_debt_skips_single_session_when_there_are_no_files():
     create_session = AsyncMock()
-    log_info = Mock()
+    logger = Mock(spec_set=Logger)
 
-    assert asyncio.run(_run_search(create_session, {}, 1, log_info=log_info)) == []
+    assert asyncio.run(_run_search(create_session, {}, 1, logger=logger)) == []
     create_session.assert_not_called()
-    log_info.assert_called_once_with("Reduced parallelism from 1 to 0.")
+    logger.log_info.assert_called_once_with("Reduced parallelism from 1 to 0.")
 
 
 def test_search_tech_debt_rejects_nonpositive_parallelism(subtests):
@@ -220,11 +226,11 @@ def _session(defects):
     )
 
 
-def test_search_tech_debt_returns_formatted_findings_including_not_applicable_risks():
-    not_applicable = _defect("Finding with an unrealistic risk")
-    not_applicable.risks.most_likely.likelihood = "Not applicable"
+def test_search_tech_debt_returns_formatted_findings_including_very_low_risks():
+    very_low = _defect("Finding with an unrealistic risk")
+    very_low.risks.most_likely.likelihood = "Very low"
     confirmed = _defect("Confirmed defect")
-    session = _session([not_applicable, confirmed])
+    session = _session([very_low, confirmed])
 
     files = {_PROJECT / "src/main.py": 42, _PROJECT / "tests/test_main.py": 12}
 
@@ -232,11 +238,11 @@ def test_search_tech_debt_returns_formatted_findings_including_not_applicable_ri
         _run_search(AsyncMock(return_value=session), files, parallelism=1)
     )
 
-    assert result == [not_applicable, confirmed]
+    assert result == [very_low, confirmed]
     calls = session.next_turn.await_args_list
     assert len(calls) == 2
-    assert calls[0].args[0] == _SEARCH_PROMPTS[0].format(
-        paths=", ".join(map(str, files))
+    assert calls[0].args[0] == (
+        "Search for technical debt in /project/src/main.py, /project/tests/test_main.py"
     )
     assert isinstance(calls[0].args[1], TypeAdapter)
     assert calls[0].args[1].json_schema() == MinimalFindings.model_json_schema()

@@ -58,7 +58,7 @@ def test_defect_schema_is_ready_for_codex_without_normalization():
 
 
 def test_defect_accepts_supported_likelihoods_with_null_worst_credible(subtests):
-    for likelihood in ("High", "Medium", "Low", "Not applicable"):
+    for likelihood in ("High", "Medium", "Low", "Very low"):
         with subtests.test(likelihood=likelihood):
             example = _example()
             example["risks"]["most_likely"]["likelihood"] = likelihood
