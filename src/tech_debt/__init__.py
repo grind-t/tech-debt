@@ -22,9 +22,7 @@ async def search_tech_debt(
     paths: Sequence[PurePath],
     *,
     config: AgentConfig = DEFAULT_CONFIG,
-    parallelism: int = 1,
 ) -> list[Defect]:
-    ensure(parallelism >= 1, "parallelism must be greater than zero")
     ensure(paths, "Search paths must not be empty")
     files = await asyncio.to_thread(list_search_files, paths)
     ctx = create_app_context()
@@ -34,7 +32,6 @@ async def search_tech_debt(
         return await _search_tech_debt(
             partial(CodexSession.create, codex, config),
             files,
-            parallelism,
             ctx=ctx,
         )
     finally:

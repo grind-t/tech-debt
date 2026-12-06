@@ -1,7 +1,7 @@
 import asyncio
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import PurePath
-from typing import Protocol, overload
+from typing import Final, Protocol, overload
 
 from pydantic import TypeAdapter
 
@@ -18,6 +18,9 @@ from tech_debt._stateless_computations.get_search_step_prompt import (
     get_search_step_prompt,
 )
 
+_LINES_PER_AGENT: Final = 2_000
+_MAX_AGENTS: Final = 10
+
 
 class AgentSession(Protocol):
     @overload
@@ -32,15 +35,17 @@ class AgentSession(Protocol):
 async def search_tech_debt(
     create_session: Callable[[], Awaitable[AgentSession]],
     files: Mapping[PurePath, int],
-    parallelism: int,
     *,
     ctx: AppContext,
 ) -> list[Defect]:
-    distribution = distribute_files(files, parallelism)
-    if len(distribution) < parallelism:
-        ctx.logger.log_info(
-            f"Reduced parallelism from {parallelism} to {len(distribution)}."
-        )
+    total_lines = sum(files.values())
+    target_agents = (total_lines + _LINES_PER_AGENT - 1) // _LINES_PER_AGENT
+    agent_count = min(len(files), _MAX_AGENTS, max(1, target_agents))
+    distribution = distribute_files(files, agent_count) if agent_count else []
+    ctx.logger.log_info(
+        f"Selected {agent_count} search agent(s) for {len(files)} file(s) "
+        f"with {total_lines} line(s)."
+    )
 
     async with asyncio.TaskGroup() as group:
         searches = [

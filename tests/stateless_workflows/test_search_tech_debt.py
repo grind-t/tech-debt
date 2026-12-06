@@ -27,13 +27,10 @@ _PROJECT = PurePosixPath("/project")
 _DISTRIBUTE_FILES = "tech_debt._stateless_workflows.search_tech_debt.distribute_files"
 
 
-async def _run_search(
-    create_session, files, parallelism, *, language=DEFAULT_LANGUAGE, logger=None
-):
+async def _run_search(create_session, files, *, language=DEFAULT_LANGUAGE, logger=None):
     return await search_tech_debt(
         create_session,
         files,
-        parallelism,
         ctx=SimpleNamespace(
             language=language,
             logger=Mock(spec_set=Logger) if logger is None else logger,
@@ -41,23 +38,33 @@ async def _run_search(
     )
 
 
-def test_search_tech_debt_creates_one_session_per_scope(subtests):
+def test_search_tech_debt_selects_and_logs_agent_count(subtests):
     cases = {
-        "multiple_search_sessions_boundary": 2,
-        "multiple_search_sessions": 5,
+        "empty_files": ([0, 0], 1),
+        "exact_line_budget": ([1_000, 1_000], 1),
+        "above_line_budget": ([1_000, 1_001], 2),
+        "multiple_search_sessions": ([2_000] * 5, 5),
+        "limited_by_file_count": ([20_000, 20], 2),
+        "limited_by_agent_cap": ([2_000] * 12, 10),
     }
-    for name, parallelism in cases.items():
-        with subtests.test(msg=name, parallelism=parallelism):
-            search_sessions = [_session([]) for _ in range(parallelism)]
+    for name, (line_counts, agent_count) in cases.items():
+        with subtests.test(msg=name):
+            search_sessions = [_session([]) for _ in range(agent_count)]
             create_session = AsyncMock(side_effect=search_sessions)
-
+            logger = Mock(spec_set=Logger)
             files = {
-                _PROJECT / "src" / f"part_{index}.py": 1 for index in range(parallelism)
+                _PROJECT / "src" / f"part_{index}.py": lines
+                for index, lines in enumerate(line_counts)
             }
 
-            asyncio.run(_run_search(create_session, files, parallelism))
+            result = asyncio.run(_run_search(create_session, files, logger=logger))
 
-            assert create_session.await_count == parallelism
+            assert result == []
+            assert create_session.await_count == agent_count
+            logger.log_info.assert_called_once_with(
+                f"Selected {agent_count} search agent(s) for {len(files)} file(s) "
+                f"with {sum(line_counts)} line(s)."
+            )
 
 
 def test_search_tech_debt_uses_distribution_for_single_search_session():
@@ -66,7 +73,7 @@ def test_search_tech_debt_uses_distribution_for_single_search_session():
 
     files = {_PROJECT / "src/main.py": 12, _PROJECT / "src/service.py": 42}
     with patch(_DISTRIBUTE_FILES, wraps=distribute_files) as distribute:
-        asyncio.run(_run_search(create_session, files, parallelism=1))
+        asyncio.run(_run_search(create_session, files))
 
     distribute.assert_called_once_with(files, 1)
     create_session.assert_awaited_once_with()
@@ -79,9 +86,9 @@ def test_search_tech_debt_uses_distribution_for_single_search_session():
 
 def test_search_tech_debt_awaits_all_prompts_in_order_for_each_search_scope(subtests):
     files = {
-        _PROJECT / "src/billing.py": 1,
-        _PROJECT / "src/orders.py": 1,
-        _PROJECT / "src/reports.py": 1,
+        _PROJECT / "src/billing.py": 2_000,
+        _PROJECT / "src/orders.py": 2_000,
+        _PROJECT / "src/reports.py": 2_000,
     }
     search_sessions = [_session([]) for _ in files]
     create_session = AsyncMock(side_effect=search_sessions)
@@ -90,7 +97,6 @@ def test_search_tech_debt_awaits_all_prompts_in_order_for_each_search_scope(subt
         _run_search(
             create_session,
             files,
-            len(search_sessions),
             language="ru",
         )
     )
@@ -121,7 +127,7 @@ def test_search_tech_debt_groups_errors_from_a_single_session():
     with pytest.RaisesGroup(
         pytest.RaisesExc(RuntimeError, match="Search session failed")
     ):
-        asyncio.run(_run_search(AsyncMock(return_value=session), files, parallelism=1))
+        asyncio.run(_run_search(AsyncMock(return_value=session), files))
 
 
 def test_search_tech_debt_aborts_before_starting_sessions_if_distribution_fails():
@@ -133,59 +139,21 @@ def test_search_tech_debt_aborts_before_starting_sessions_if_distribution_fails(
         ) as distribute,
         pytest.raises(ValueError, match="distribution failed"),
     ):
-        asyncio.run(_run_search(create_session, files, parallelism=2))
+        asyncio.run(_run_search(create_session, files))
 
-    distribute.assert_called_once_with(files, 2)
+    distribute.assert_called_once_with(files, 1)
     create_session.assert_not_called()
 
 
-def test_search_tech_debt_logs_and_uses_reduced_parallelism(subtests):
-    files = {_PROJECT / "src/first.py": 20, _PROJECT / "src/second.py": 20}
-    for scope_count in range(3):
-        with subtests.test(scope_count=scope_count):
-            selected = dict(list(files.items())[:scope_count])
-            sessions = [_session([]) for _ in selected]
-            create_session = AsyncMock(side_effect=sessions)
-            logger = Mock(spec_set=Logger)
-
-            result = asyncio.run(
-                _run_search(create_session, selected, parallelism=3, logger=logger)
-            )
-
-            assert result == []
-            logger.log_info.assert_called_once_with(
-                f"Reduced parallelism from 3 to {scope_count}."
-            )
-            assert create_session.await_count == scope_count
-            for session, file in zip(sessions, selected, strict=True):
-                assert session.next_turn.await_args_list[0].args[0] == (
-                    f"Search for technical debt in {file}"
-                )
-
-
-def test_search_tech_debt_skips_single_session_when_there_are_no_files():
+def test_search_tech_debt_skips_sessions_when_there_are_no_files():
     create_session = AsyncMock()
     logger = Mock(spec_set=Logger)
 
-    assert asyncio.run(_run_search(create_session, {}, 1, logger=logger)) == []
+    assert asyncio.run(_run_search(create_session, {}, logger=logger)) == []
     create_session.assert_not_called()
-    logger.log_info.assert_called_once_with("Reduced parallelism from 1 to 0.")
-
-
-def test_search_tech_debt_rejects_nonpositive_parallelism(subtests):
-    cases = {"zero": 0, "negative": -1}
-    for name, parallelism in cases.items():
-        with subtests.test(msg=name, parallelism=parallelism):
-            create_session = AsyncMock()
-
-            with pytest.raises(ValueError, match="parallelism"):
-                asyncio.run(
-                    _run_search(
-                        create_session, {_PROJECT / "src/main.py": 1}, parallelism
-                    )
-                )
-
-            create_session.assert_not_called()
+    logger.log_info.assert_called_once_with(
+        "Selected 0 search agent(s) for 0 file(s) with 0 line(s)."
+    )
 
 
 def _defect(description):
@@ -234,9 +202,7 @@ def test_search_tech_debt_returns_formatted_findings_including_very_low_risks():
 
     files = {_PROJECT / "src/main.py": 42, _PROJECT / "tests/test_main.py": 12}
 
-    result = asyncio.run(
-        _run_search(AsyncMock(return_value=session), files, parallelism=1)
-    )
+    result = asyncio.run(_run_search(AsyncMock(return_value=session), files))
 
     assert result == [very_low, confirmed]
     calls = session.next_turn.await_args_list
@@ -258,9 +224,9 @@ def test_search_tech_debt_returns_all_findings_in_scope_order():
     search_sessions = [_session(result) for result in findings]
     create_session = AsyncMock(side_effect=search_sessions)
 
-    files = {_PROJECT / "src/orders.py": 42, _PROJECT / "src/service.py": 42}
+    files = {_PROJECT / "src/orders.py": 2_000, _PROJECT / "src/service.py": 2_000}
 
-    result = asyncio.run(_run_search(create_session, files, parallelism=2))
+    result = asyncio.run(_run_search(create_session, files))
 
     assert create_session.await_count == 2
     assert result == [orders, shared, shared, billing]
