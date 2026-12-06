@@ -34,7 +34,7 @@ def test_distribute_files_balances_files_in_nested_folders():
     ]
 
 
-def test_distribute_files_keeps_oversized_file_in_one_scope():
+def test_distribute_files_keeps_long_file_in_one_scope():
     root = PurePosixPath("/project")
     orders = root / "orders"
     billing = root / "billing"
@@ -57,18 +57,18 @@ def test_distribute_files_keeps_oversized_file_in_one_scope():
 def test_distribute_files_assigns_flat_files_to_the_current_lightest_scope():
     root = PurePosixPath("/project")
     eight, seven, six, five, four = (
-        root / f"{size}_bytes.py" for size in (8, 7, 6, 5, 4)
+        root / f"{line_count}_lines.py" for line_count in (8, 7, 6, 5, 4)
     )
     files: dict[PurePath, int] = {eight: 8, seven: 7, six: 6, five: 5, four: 4}
 
     distribution = distribute_files(files, 2)
 
     _assert_valid_distribution(files, 2, distribution)
-    # Both scopes reach 13 B with two files each. The first gets the last 4 B.
+    # Both scopes reach 13 lines with two files each. The first gets the last file.
     assert distribution == [[eight, five, four], [seven, six]]
 
 
-def test_distribute_files_uses_all_scopes_for_zero_byte_files():
+def test_distribute_files_uses_all_scopes_for_empty_files():
     root = PurePosixPath("/project")
     singleton = root / "a/nested/only.py"
     pair = root / "b" / "nested"
@@ -85,7 +85,7 @@ def test_distribute_files_uses_all_scopes_for_zero_byte_files():
     assert distribution == [[singleton], [first], [second]]
 
 
-def test_distribute_files_orders_equal_sizes_by_path():
+def test_distribute_files_orders_equal_line_counts_by_path():
     root = PurePosixPath("/project/src")
     module = root / "module" / "main.py"
     readme = root.parent / "README"
